@@ -19,8 +19,22 @@ const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "worktrees",
 ];
 
+const FORK_DIR_NAME: &str = "herdrc";
+
+/// Whether this binary is an installed herdrc, whose updates do not come from
+/// the stock Herdr release channel.
+pub fn is_fork_install() -> bool {
+    app_dir_name() == FORK_DIR_NAME
+}
+
+/// herdrc keeps its own directories so it can run next to stock Herdr. Debug
+/// builds share Herdr's development directory, which the test suite relies on.
 pub fn app_dir_name() -> &'static str {
-    "herdrc"
+    if cfg!(debug_assertions) {
+        "herdr-dev"
+    } else {
+        FORK_DIR_NAME
+    }
 }
 
 pub fn config_dir() -> PathBuf {

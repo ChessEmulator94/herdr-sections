@@ -2107,9 +2107,10 @@ fn homebrew_cellar_keg_root(path: &Path) -> Option<PathBuf> {
 
 /// Manual self-update command (`herdr update`).
 pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
-    if crate::config::app_dir_name() == "herdrc" {
+    if crate::config::is_fork_install() {
         return Err(
-            "self-update is disabled for herdrc; rebuild the patched checkout instead".into(),
+            "self-update would replace herdrc with stock Herdr; install a newer herdrc build instead"
+                .into(),
         );
     }
     let channel = UpdateChannel::configured();

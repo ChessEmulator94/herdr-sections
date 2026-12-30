@@ -186,6 +186,11 @@ fn background_update_check_enabled(background_updates: bool, check_enabled: bool
     auto_updates_enabled(background_updates) && check_enabled
 }
 
+/// herdrc never offers stock Herdr releases, whatever the copied config says.
+fn version_check_configured(config: &Config) -> bool {
+    config.update.version_check && !crate::config::is_fork_install()
+}
+
 fn load_plugin_registry(
     persist_plugin_registry: bool,
     leases: &mut crate::plugin_installations::Leases,
@@ -582,8 +587,10 @@ impl App {
         // Background auto-update is disabled for non-persistent test apps
         // and in debug/test builds so local development never mutates the
         // running binary out from under spawned test processes.
-        let version_check_enabled =
-            background_update_check_enabled(policy.background_updates, config.update.version_check);
+        let version_check_enabled = background_update_check_enabled(
+            policy.background_updates,
+            version_check_configured(config),
+        );
         let manifest_check_enabled = background_update_check_enabled(
             policy.background_updates,
             config.update.manifest_check,
@@ -646,7 +653,7 @@ impl App {
                 .then_some(Instant::now() + AUTO_UPDATE_CHECK_INTERVAL),
             next_agent_manifest_update_check: manifest_check_enabled
                 .then_some(Instant::now() + AUTO_UPDATE_CHECK_INTERVAL),
-            update_version_check_enabled: config.update.version_check,
+            update_version_check_enabled: version_check_configured(config),
             update_manifest_check_enabled: config.update.manifest_check,
             loaded_host_cursor: config.ui.host_cursor,
             agent_metadata_deadline: None,
@@ -971,7 +978,7 @@ impl App {
             let now = Instant::now();
             let previous_version_check_enabled = self.update_version_check_enabled;
             let previous_manifest_check_enabled = self.update_manifest_check_enabled;
-            self.update_version_check_enabled = config.update.version_check;
+            self.update_version_check_enabled = version_check_configured(config);
             self.update_manifest_check_enabled = config.update.manifest_check;
 
             if !self.update_version_check_enabled {
