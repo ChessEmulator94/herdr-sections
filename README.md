@@ -1,3 +1,40 @@
+# herdr-sections
+
+An unofficial fork of [Herdr](https://github.com/herdrdev/herdr) 0.9.5 that adds
+named, collapsible **sections** to the sidebar, so you can group Spaces and the
+agents running in them. It installs as `herdrc` and runs next to stock Herdr.
+
+```
+ spaces                +
+ ▾ Work
+   ● web-app
+   ○ api
+ ▸ Personal          3 ●
+ ▾ Ungrouped
+   ○ scratch
+```
+
+- Drag Spaces between sections, or right-click a Space and choose **Move to section…**
+- Agents follow their Space, and linked Git worktrees follow their parent
+- A collapsed section still shows its most urgent agent status, so a blocked agent
+  stays visible
+- Rename, reorder and delete sections without closing anything
+
+[How to use, build and install it](docs/next/HERDRC.md) ·
+[What changed from Herdr 0.9.5](https://github.com/ChessEmulator94/herdr-sections/compare/2ecf19a92fc3a7fff75b6ce3655ef04f4625ec01...main)
+
+**Status:** tested on Linux. The Windows and macOS code is type-checked but not yet
+tested in this version.
+
+This project is not affiliated with or supported by the Herdr project. Please
+[report problems here](https://github.com/ChessEmulator94/herdr-sections/issues),
+not upstream. Like Herdr, it is licensed under the [Apache License 2.0](LICENSE).
+
+---
+
+*Everything below is Herdr's original README. Its install commands install stock
+Herdr, without sections.*
+
 # herdr
 
 
