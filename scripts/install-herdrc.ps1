@@ -1,9 +1,13 @@
 param(
     [Parameter(Mandatory)] [string] $PatchedBinary,
-    [string] $StockBinary = (Get-Command herdr.exe -CommandType Application).Source
+    [string] $StockBinary = (Get-Command herdr.exe -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1).Source
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not $StockBinary) {
+    throw 'herdr.exe was not found on PATH. Install stock Herdr 0.9.5 first, or pass -StockBinary.'
+}
 $PatchedBinary = (Resolve-Path -LiteralPath $PatchedBinary).Path
 $StockBinary = (Resolve-Path -LiteralPath $StockBinary).Path
 if ($PatchedBinary -eq $StockBinary) {
@@ -42,3 +46,6 @@ if (-not (Test-Path -LiteralPath $config)) {
 [IO.File]::WriteAllText((Join-Path $bin 'current.txt'), "$build`r`n")
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'herdrc.cmd') -Destination $launcher
 Write-Output "Installed $launcher"
+if (($env:PATH -split ';').TrimEnd('\') -notcontains (Split-Path -Parent $launcher)) {
+    Write-Warning "$(Split-Path -Parent $launcher) is not on PATH. Add it to run herdrc by name."
+}
