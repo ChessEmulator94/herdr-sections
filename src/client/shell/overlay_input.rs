@@ -449,6 +449,10 @@ impl ClientShellState {
             return true;
         }
         match self.overlay.as_mut() {
+            Some(ClientShellOverlay::Section(dialog)) => {
+                Self::insert_section_text(dialog, text);
+                true
+            }
             Some(ClientShellOverlay::Rename(rename)) => {
                 rename.input.insert(text);
                 true
@@ -476,6 +480,11 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) {
         use crossterm::event::KeyModifiers;
+
+        if matches!(self.overlay, Some(ClientShellOverlay::Section(_))) {
+            self.handle_section_key(key, outcome);
+            return;
+        }
 
         if matches!(self.overlay, Some(ClientShellOverlay::Onboarding)) {
             if matches!(
@@ -989,7 +998,12 @@ impl ClientShellState {
             )),
         };
         if let Some(method) = method {
-            self.push_endpoint_method(method, outcome);
+            let kind = if matches!(method, crate::api::schema::Method::WorkspaceCreate(_)) {
+                PendingEndpointKind::PlaceNewWorkspace
+            } else {
+                PendingEndpointKind::Generic
+            };
+            self.push_endpoint_method_with_kind(method, kind, outcome);
         }
         outcome.repaint = true;
     }

@@ -226,7 +226,56 @@ pub(crate) fn render_sidebar(
             .add_modifier(Modifier::BOLD),
     );
 
-    let entries = workspace_entries(snapshot, state.collapsed_groups);
+    if config.mouse_capture && workspace_area.width >= 12 && workspace_area.height > 0 {
+        hits.new_section = Rect::new(workspace_area.right() - 3, workspace_area.y, 3, 1);
+        put_text(
+            buffer,
+            hits.new_section.x,
+            hits.new_section.y,
+            3,
+            " + ",
+            Style::default()
+                .fg(palette.accent)
+                .add_modifier(Modifier::BOLD),
+        );
+    }
+    enum SpaceRow {
+        Section(usize),
+        Space(WorkspaceEntry),
+    }
+    let grouped = !state.sections.is_empty();
+    let spaces = workspace_entries(snapshot, state.collapsed_groups);
+    let mut entries = Vec::new();
+    let mut focused_section = None;
+    let mut selected_section = None;
+    if grouped {
+        let buckets = state.sections.buckets(snapshot);
+        let mut sections = (0..=state.sections.names.len())
+            .map(|_| Vec::new())
+            .collect::<Vec<_>>();
+        for entry in spaces {
+            let workspace = &snapshot.workspaces[entry.index];
+            let index = buckets[workspace.workspace_id.as_str()];
+            let selected = state.selected_workspace_id.is_some_and(|target| {
+                target.matches(state.active_endpoint_id, &workspace.workspace_id)
+            });
+            if workspace.focused {
+                focused_section = Some(index);
+            }
+            if selected {
+                selected_section = Some(index);
+            }
+            if !state.sections.collapsed(index, false) {
+                sections[index].push(SpaceRow::Space(entry));
+            }
+        }
+        for (index, children) in sections.into_iter().enumerate() {
+            entries.push(SpaceRow::Section(index));
+            entries.extend(children);
+        }
+    } else {
+        entries.extend(spaces.into_iter().map(SpaceRow::Space));
+    }
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
@@ -238,7 +287,10 @@ pub(crate) fn render_sidebar(
     hits.workspace_body = body;
     let row_heights = entries
         .iter()
-        .map(|entry| {
+        .map(|row| {
+            let SpaceRow::Space(entry) = row else {
+                return 1;
+            };
             snapshot
                 .workspaces
                 .get(entry.index)
@@ -259,10 +311,11 @@ pub(crate) fn render_sidebar(
     let gaps = entries
         .iter()
         .enumerate()
-        .map(|(index, _)| {
-            entries
-                .get(index + 1)
-                .map_or(0, |next| u16::from(!next.indented) * config.spaces.row_gap)
+        .map(|(index, row)| match (row, entries.get(index + 1)) {
+            (SpaceRow::Space(_), Some(SpaceRow::Space(next))) if !next.indented => {
+                config.spaces.row_gap
+            }
+            _ => 0,
         })
         .collect::<Vec<_>>();
     let mut metrics = super::scroll::list_scroll_metrics(
@@ -271,11 +324,29 @@ pub(crate) fn render_sidebar(
         body.height,
         *state.workspace_scroll,
     );
-    if !body.is_empty() && std::mem::take(state.reveal_focused_workspace) {
-        if let Some(target) = entries
-            .iter()
-            .position(|entry| snapshot.workspaces[entry.index].focused)
-        {
+    let reveal_selection =
+        grouped && !body.is_empty() && std::mem::take(state.reveal_navigation_workspace);
+    let reveal_focus = !body.is_empty() && std::mem::take(state.reveal_focused_workspace);
+    if reveal_selection || reveal_focus {
+        if let Some(target) = entries.iter().position(|row| match row {
+            SpaceRow::Space(entry) => {
+                let workspace = &snapshot.workspaces[entry.index];
+                if let Some(selected) = state.selected_workspace_id.filter(|_| reveal_selection) {
+                    selected.matches(state.active_endpoint_id, &workspace.workspace_id)
+                } else {
+                    workspace.focused
+                }
+            }
+            SpaceRow::Section(index) => {
+                state.sections.collapsed(*index, false)
+                    && Some(*index)
+                        == if reveal_selection && state.selected_workspace_id.is_some() {
+                            selected_section
+                        } else {
+                            focused_section
+                        }
+            }
+        }) {
             *state.workspace_scroll = super::scroll::list_scroll_start_to_reveal(
                 &row_heights,
                 &gaps,
@@ -299,7 +370,38 @@ pub(crate) fn render_sidebar(
     let show_scrollbar = metrics.max_offset_from_bottom > 0 && body.width > 1;
     let content_width = body.width.saturating_sub(u16::from(show_scrollbar));
     let mut y = body.y;
-    for (entry_position, entry) in entries.iter().enumerate().skip(*state.workspace_scroll) {
+    for (entry_position, row) in entries.iter().enumerate().skip(*state.workspace_scroll) {
+        if y >= body.bottom() {
+            break;
+        }
+        let entry = match row {
+            SpaceRow::Section(index) => {
+                let rect = Rect::new(body.x, y, content_width, 1);
+                if state.sections.collapsed(*index, false) {
+                    if state.selected_workspace_id.is_some() && selected_section == Some(*index) {
+                        buffer.set_style(
+                            rect,
+                            Style::default().bg(workspace_selection_background(palette)),
+                        );
+                    } else if focused_section == Some(*index) {
+                        buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
+                    }
+                }
+                super::sections::render_heading(
+                    buffer,
+                    rect,
+                    state.sections,
+                    *index,
+                    false,
+                    state.hovered_section == Some(*index),
+                    palette,
+                );
+                hits.space_sections.push((rect, *index));
+                y += 1;
+                continue;
+            }
+            SpaceRow::Space(entry) => entry,
+        };
         let Some(workspace) = snapshot.workspaces.get(entry.index) else {
             continue;
         };
@@ -310,6 +412,8 @@ pub(crate) fn render_sidebar(
             break;
         }
         let rect = Rect::new(body.x, y, content_width, row_height);
+        let indent = u16::from(grouped).saturating_mul(2).min(rect.width);
+        let inner = Rect::new(rect.x + indent, y, rect.width - indent, row_height);
         let selected = state.selected_workspace_id.is_some_and(|target| {
             target.matches(state.active_endpoint_id, &workspace.workspace_id)
         });
@@ -323,7 +427,7 @@ pub(crate) fn render_sidebar(
         }
         render_workspace_rows(
             buffer,
-            rect,
+            inner,
             status,
             config.status_indicators,
             entry,
@@ -336,7 +440,7 @@ pub(crate) fn render_sidebar(
         );
         let group_toggle = render_parent_group_toggle(
             buffer,
-            rect,
+            inner,
             snapshot,
             entry.index,
             state.collapsed_groups,
@@ -349,10 +453,9 @@ pub(crate) fn render_sidebar(
             indented: entry.indented,
             group_toggle,
         });
-        let gap = entries
-            .get(entry_position + 1)
-            .map_or(0, |next| u16::from(!next.indented) * config.spaces.row_gap);
-        y = y.saturating_add(row_height + gap);
+        y = y
+            .saturating_add(row_height)
+            .saturating_add(gaps[entry_position]);
     }
 
     if show_scrollbar {
@@ -437,6 +540,7 @@ pub(crate) fn render_sidebar(
         config,
         state.agent_scroll,
         hits,
+        state.sections,
     );
 
     hits.sidebar_toggle = Rect::new(

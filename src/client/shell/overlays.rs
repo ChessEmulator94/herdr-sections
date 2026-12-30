@@ -5,6 +5,7 @@ mod worktree_overlays;
 
 #[derive(Default)]
 pub(crate) struct OverlayRender {
+    pub(crate) section_choices: Vec<(Rect, usize)>,
     pub(crate) area: Rect,
     pub(crate) menu_rows: Vec<(Rect, usize)>,
     pub(crate) primary: Rect,
@@ -56,6 +57,7 @@ pub(crate) fn render_client_overlay(
         }
     }
     match o {
+        ClientShellOverlay::Section(dialog) => render_section_overlay(b, dialog, p),
         ClientShellOverlay::Onboarding => render_onboarding_overlay(b, k, p),
         ClientShellOverlay::ProductAnnouncement(v) => render_product_announcement_overlay(b, v, p),
         ClientShellOverlay::ReleaseNotes(v) => {
@@ -81,6 +83,149 @@ pub(crate) fn render_client_overlay(
         }
         ClientShellOverlay::ContextMenu(_) | ClientShellOverlay::GlobalMenu(_) => None,
     }
+}
+
+fn render_section_overlay(
+    b: &mut Buffer,
+    dialog: &super::sections::Dialog,
+    p: &Palette,
+) -> Option<OverlayRender> {
+    use super::sections::Dialog;
+    let rows = match dialog {
+        Dialog::Place(placement) => placement.rows().len().min(10) as u16,
+        Dialog::Name { .. } => 3,
+        Dialog::Delete { .. } => 3,
+    };
+    let q = popup(b.area, 60, rows + 6)?;
+    let i = panel(b, q, p.accent, p.panel_bg)?;
+    if i.height < 3 {
+        return None;
+    }
+    let text_style = Style::default().fg(p.text).bg(p.panel_bg);
+    let title = match dialog {
+        Dialog::Place(placement) => format!("Add “{}” to a section", placement.label),
+        Dialog::Name {
+            rename_index: Some(_),
+            ..
+        } => "Rename section".into(),
+        Dialog::Name { .. } => "Create section".into(),
+        Dialog::Delete { name, .. } => format!("Delete section “{name}”?"),
+    };
+    put_text(
+        b,
+        i.x,
+        i.y,
+        i.width,
+        &title,
+        text_style.add_modifier(Modifier::BOLD),
+    );
+    let mut rendered = OverlayRender {
+        area: q,
+        ..Default::default()
+    };
+    let padding = u16::from(i.height >= 5);
+    match dialog {
+        Dialog::Place(placement) => {
+            let visible = usize::from(i.height.saturating_sub(2 + padding * 2)).max(1);
+            let start = placement.selected.saturating_add(1).saturating_sub(visible);
+            for (index, row) in placement
+                .rows()
+                .into_iter()
+                .enumerate()
+                .skip(start)
+                .take(visible)
+            {
+                let rect = Rect::new(i.x, i.y + 1 + padding + (index - start) as u16, i.width, 1);
+                let (marker, style) = if index == placement.selected {
+                    (
+                        "›",
+                        Style::default()
+                            .fg(contrast(p))
+                            .bg(p.accent)
+                            .add_modifier(Modifier::BOLD),
+                    )
+                } else {
+                    (" ", text_style)
+                };
+                let disclosure = match row.disclosure {
+                    Some(true) => "▾ ",
+                    Some(false) => "▸ ",
+                    None if row.child => "  ",
+                    None => "",
+                };
+                b.set_style(rect, style);
+                put_text(
+                    b,
+                    rect.x,
+                    rect.y,
+                    rect.width,
+                    &format!(" {marker} {disclosure}{}", row.label),
+                    style,
+                );
+                rendered.section_choices.push((rect, index));
+            }
+            put_text(
+                b,
+                i.x,
+                i.bottom() - 1,
+                i.width,
+                "j/k ↑↓ Move · h/l ←→ Preview · Enter OK · Esc Skip",
+                text_style,
+            );
+        }
+        Dialog::Name {
+            input,
+            error,
+            rename_index,
+            ..
+        } => {
+            let rect = Rect::new(i.x, i.y + 1 + padding, i.width, 1);
+            let style = Style::default().fg(p.text).bg(p.surface0);
+            b.set_style(rect, style);
+            rendered.cursor = text_editor::render(b, rect, input, style);
+            if let Some(error) = error.filter(|_| rect.y + 1 < i.bottom() - 1) {
+                put_text(b, i.x, rect.y + 1, i.width, error, text_style);
+            }
+            let footer = i.bottom() - 1;
+            rendered.primary = Rect::new(i.x, footer, i.width.min(15), 1);
+            rendered.cancel = Rect::new(i.x + 15, footer, i.width.saturating_sub(15), 1);
+            put_text(
+                b,
+                i.x,
+                footer,
+                i.width,
+                if rename_index.is_some() {
+                    "Enter Save     Esc Cancel"
+                } else {
+                    "Enter Create   Esc Cancel"
+                },
+                text_style,
+            );
+        }
+        Dialog::Delete { .. } => {
+            let footer = i.bottom() - 1;
+            let body = (i.y + 1 + padding).min(footer - 1);
+            put_text(
+                b,
+                i.x,
+                body,
+                i.width,
+                "Spaces move to Ungrouped. None will close.",
+                text_style,
+            );
+            rendered.primary = Rect::new(i.x, footer, i.width.min(15), 1);
+            rendered.cancel = Rect::new(i.x + 15, footer, i.width.saturating_sub(15), 1);
+            put_text(
+                b,
+                i.x,
+                footer,
+                i.width,
+                "Enter Delete   Esc Cancel",
+                text_style,
+            );
+        }
+    }
+    Some(rendered)
 }
 
 pub(crate) fn render_global_menu(

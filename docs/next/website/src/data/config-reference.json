@@ -530,6 +530,12 @@
           "description": "Rename the selected workspace."
         },
         {
+          "key": "keys.new_space_section",
+          "type": "keybinding",
+          "default": "\"prefix+alt+g\"",
+          "description": "Open the dialog to create a section in the local Spaces sidebar."
+        },
+        {
           "key": "keys.close_workspace",
           "type": "keybinding",
           "default": "\"prefix+shift+d\"",

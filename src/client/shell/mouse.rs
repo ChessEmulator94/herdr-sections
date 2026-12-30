@@ -683,6 +683,24 @@ impl ClientShellState {
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
         self.update_link_hover(mouse, outcome);
         let point = (mouse.column, mouse.row);
+        if matches!(self.overlay, Some(ClientShellOverlay::Section(_))) {
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                if let Some((_, index)) = self
+                    .hits
+                    .section_choices
+                    .iter()
+                    .find(|(rect, _)| super::contains(*rect, point))
+                {
+                    self.section_choice(*index, outcome);
+                } else if super::contains(self.hits.overlay_primary, point) {
+                    self.confirm_section_dialog(outcome);
+                } else if super::contains(self.hits.overlay_cancel, point) {
+                    self.overlay = None;
+                    outcome.repaint = true;
+                }
+            }
+            return;
+        }
         if self.mode == ClientShellMode::Navigate
             && self.workspace_preview_action_blocked()
             && self.overlay.is_none()
@@ -1205,7 +1223,15 @@ impl ClientShellState {
                     return;
                 }
                 Some(ClientChromeDrag::Workspace { .. }) => {
-                    let target = self.workspace_drop_target_at(point);
+                    self.hovered_section =
+                        self.hits.space_sections.iter().find_map(|(rect, index)| {
+                            super::contains(*rect, point).then_some(*index)
+                        });
+                    let target = self
+                        .hovered_section
+                        .is_none()
+                        .then(|| self.workspace_drop_target_at(point))
+                        .flatten();
                     if let Some(ClientChromeDrag::Workspace {
                         target: current, ..
                     }) = self.chrome_drag.as_mut()
@@ -1226,10 +1252,19 @@ impl ClientShellState {
                     let source_workspace_id = press.workspace_id.clone();
                     let draggable = self.endpoint_workspace_is_draggable(press);
                     if draggable {
-                        if let Some(target) = self.workspace_drop_target_at(point) {
+                        self.hovered_section =
+                            self.hits.space_sections.iter().find_map(|(rect, index)| {
+                                super::contains(*rect, point).then_some(*index)
+                            });
+                        let target = self
+                            .hovered_section
+                            .is_none()
+                            .then(|| self.workspace_drop_target_at(point))
+                            .flatten();
+                        if self.hovered_section.is_some() || target.is_some() {
                             self.chrome_drag = Some(ClientChromeDrag::Workspace {
                                 source_workspace_id,
-                                target: Some(target),
+                                target,
                             });
                             outcome.repaint = true;
                         }
@@ -1297,7 +1332,14 @@ impl ClientShellState {
                         source_workspace_id,
                         target,
                     } => {
-                        if let Some((before_workspace_id, _)) = target {
+                        self.hovered_section = None;
+                        if let Some(index) =
+                            self.hits.space_sections.iter().find_map(|(rect, index)| {
+                                super::contains(*rect, point).then_some(*index)
+                            })
+                        {
+                            self.assign_section(source_workspace_id, index, outcome);
+                        } else if let Some((before_workspace_id, _)) = target {
                             if let Some(method) = self.workspace_move_method(
                                 &source_workspace_id,
                                 before_workspace_id.as_deref(),
@@ -1783,6 +1825,19 @@ impl ClientShellState {
 
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Right) => {
+                let section = self
+                    .hits
+                    .space_sections
+                    .iter()
+                    .chain(&self.hits.agent_sections)
+                    .find_map(|(rect, index)| super::contains(*rect, point).then_some(*index));
+                if let Some(index) = section {
+                    if index < self.sections.names.len() {
+                        self.open_section_context_menu(index, point.0, point.1);
+                        outcome.repaint = true;
+                    }
+                    return;
+                }
                 let pane_hit = self
                     .hits
                     .panes
@@ -1940,6 +1995,26 @@ impl ClientShellState {
                 self.workspace_press = None;
                 self.tab_press = None;
                 self.chrome_drag = None;
+                self.hovered_section = None;
+                if super::contains(self.hits.new_section, point) {
+                    self.open_section_name(None);
+                    outcome.repaint = true;
+                    return;
+                }
+                let section = [
+                    (&self.hits.space_sections, false),
+                    (&self.hits.agent_sections, true),
+                ]
+                .into_iter()
+                .find_map(|(rects, agents)| {
+                    rects.iter().find_map(|(rect, index)| {
+                        super::contains(*rect, point).then_some((*index, agents))
+                    })
+                });
+                if let Some((index, agents)) = section {
+                    self.toggle_section(index, agents, outcome);
+                    return;
+                }
                 // The toggle is painted over the agent scrollbar's last cell.
                 if super::contains(self.hits.sidebar_toggle, point) {
                     self.sidebar_collapsed = !self.sidebar_collapsed;

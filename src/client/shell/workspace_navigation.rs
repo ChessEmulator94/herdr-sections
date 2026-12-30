@@ -108,7 +108,7 @@ impl ClientShellState {
             let Some(snapshot) = endpoint.snapshot.as_deref() else {
                 continue;
             };
-            let entries = if self.sidebar_collapsed && !mobile && surface_available {
+            let mut entries = if self.sidebar_collapsed && !mobile && surface_available {
                 snapshot
                     .workspaces
                     .iter()
@@ -128,6 +128,17 @@ impl ClientShellState {
                 };
                 render::workspace_entries(snapshot, collapsed_groups)
             };
+            if self.endpoints.len() == 1
+                && endpoint.endpoint_id.is_local()
+                && !self.sidebar_collapsed
+                && !mobile
+                && !self.sections.is_empty()
+            {
+                let buckets = self.sections.buckets(snapshot);
+                entries.sort_by_key(|entry| {
+                    buckets[snapshot.workspaces[entry.index].workspace_id.as_str()]
+                });
+            }
             for entry in entries {
                 targets.push(WorkspaceNavigationTarget {
                     endpoint_id: endpoint.endpoint_id.clone(),

@@ -1123,11 +1123,7 @@ fn named_workspace_overlay_targets_projected_source_workspace() {
     config.ui.prompt_new_workspace_name = true;
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     state.set_snapshot(Box::new(snapshot()));
-    let mut open = ClientShellInput::default();
-    state.record_binding(
-        crate::input::KeybindMatch::Action(crate::input::KeybindAction::NewWorkspace),
-        &mut open,
-    );
+    state.open_new_workspace_overlay();
     assert!(matches!(
         state.overlay.as_ref(),
         Some(ClientShellOverlay::Rename(ClientRenameOverlay {

@@ -81,10 +81,10 @@ impl ClientShellState {
                     return;
                 }
                 if action == crate::input::KeybindAction::NewWorkspace {
-                    if self.config.prompt_new_workspace_name {
+                    if self.config.prompt_new_workspace_name && !self.uses_space_sections() {
                         self.open_new_workspace_overlay();
                     } else {
-                        self.push_endpoint_method(
+                        self.push_endpoint_method_with_kind(
                             crate::api::schema::Method::WorkspaceCreate(
                                 crate::api::schema::WorkspaceCreateParams {
                                     source_workspace_id: self.workspace_action_id(),
@@ -94,10 +94,18 @@ impl ClientShellState {
                                     env: Default::default(),
                                 },
                             ),
+                            PendingEndpointKind::PlaceNewWorkspace,
                             outcome,
                         );
                     }
                     outcome.repaint = true;
+                    return;
+                }
+                if action == crate::input::KeybindAction::NewSpaceSection {
+                    if self.uses_space_sections() {
+                        self.open_section_name(None);
+                        outcome.repaint = true;
+                    }
                     return;
                 }
                 if action == crate::input::KeybindAction::RenameWorkspace {
@@ -413,6 +421,12 @@ impl ClientShellState {
                 boot_id: snapshot.boot_id.clone(),
                 method_name,
                 confirmation_workspace_id,
+                source_workspace: match &method {
+                    crate::api::schema::Method::WorkspaceCreate(params) => {
+                        params.source_workspace_id.clone()
+                    }
+                    _ => None,
+                },
                 kind,
             },
         );
@@ -568,6 +582,22 @@ impl ClientShellState {
         }
         match pending.kind {
             PendingEndpointKind::Generic => {}
+            PendingEndpointKind::PlaceNewWorkspace => {
+                if let Ok(crate::api::schema::ResponseResult::WorkspaceCreated {
+                    workspace, ..
+                }) = &result
+                {
+                    self.prompt_workspace_section(
+                        workspace.workspace_id.clone(),
+                        workspace.label.clone(),
+                        pending.source_workspace.as_deref(),
+                    );
+                    return (
+                        matches!(self.overlay, Some(ClientShellOverlay::Section(_))),
+                        Vec::new(),
+                    );
+                }
+            }
             PendingEndpointKind::PaneLinkResolve { .. } => unreachable!("handled above"),
             PendingEndpointKind::ProductAnnouncementDismiss { version, id } => {
                 return match result {

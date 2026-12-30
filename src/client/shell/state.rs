@@ -83,6 +83,10 @@ pub(super) enum ClientMobileTarget {
 
 #[derive(Default)]
 pub(super) struct ShellHitMap {
+    pub(super) new_section: Rect,
+    pub(super) space_sections: Vec<(Rect, usize)>,
+    pub(super) agent_sections: Vec<(Rect, usize)>,
+    pub(super) section_choices: Vec<(Rect, usize)>,
     pub(super) machines: Vec<MachineHit>,
     pub(super) workspaces: Vec<WorkspaceHit>,
     pub(super) workspace_body: Rect,
@@ -278,6 +282,7 @@ pub(super) enum ClientShellMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClientShellOverlayKind {
+    Section,
     Onboarding,
     ProductAnnouncement,
     ReleaseNotes,
@@ -529,6 +534,9 @@ pub(super) enum ClientContextMenuAction {
 
 #[derive(Debug)]
 pub(super) enum ClientContextMenuTarget {
+    Section {
+        index: usize,
+    },
     Workspace {
         workspace_id: String,
         is_git: bool,
@@ -581,6 +589,7 @@ pub(super) struct ClientConfirmCloseOverlay {
 
 #[derive(Debug)]
 pub(super) enum ClientShellOverlay {
+    Section(super::sections::Dialog),
     Onboarding,
     ProductAnnouncement(crate::app::state::ProductAnnouncementState),
     ReleaseNotes(crate::app::state::ReleaseNotesState),
@@ -599,6 +608,7 @@ pub(super) enum ClientShellOverlay {
 impl ClientShellOverlay {
     pub(super) fn kind(&self) -> ClientShellOverlayKind {
         match self {
+            Self::Section(_) => ClientShellOverlayKind::Section,
             Self::Onboarding => ClientShellOverlayKind::Onboarding,
             Self::ProductAnnouncement(_) => ClientShellOverlayKind::ProductAnnouncement,
             Self::ReleaseNotes(_) => ClientShellOverlayKind::ReleaseNotes,
@@ -618,6 +628,7 @@ impl ClientShellOverlay {
 
 #[derive(Debug)]
 pub(super) enum PendingEndpointKind {
+    PlaceNewWorkspace,
     Generic,
     ProductAnnouncementDismiss {
         version: String,
@@ -677,6 +688,7 @@ pub(super) enum PendingEndpointKind {
 }
 
 pub(super) struct PendingEndpointRequest {
+    pub(super) source_workspace: Option<String>,
     pub(super) boot_id: String,
     pub(super) method_name: String,
     pub(super) confirmation_workspace_id: Option<String>,
@@ -857,6 +869,8 @@ pub(super) struct ClientCopyModeState {
 }
 
 pub(crate) struct ClientShellState {
+    pub(super) sections: super::sections::Sections,
+    pub(super) hovered_section: Option<usize>,
     pub(super) machine_diagnostics: super::machine_diagnostics::MachineDiagnostics,
     pub(super) config: ClientShellConfig,
     pub(super) snapshot: Option<Box<ClientShellSnapshot>>,
@@ -1031,6 +1045,8 @@ impl ClientShellState {
         }
         Self {
             machine_diagnostics: Default::default(),
+            sections: preferences.sections.clone(),
+            hovered_section: None,
             config,
             snapshot: None,
             active_snapshot_generation: None,
@@ -1200,6 +1216,14 @@ impl ClientShellState {
     }
 
     pub(super) fn reveal_workspace(&mut self, workspace_id: &str) {
+        if self.endpoints.len() == 1
+            && self.active_endpoint_id.is_local()
+            && !self.sidebar_collapsed
+            && !self.sections.is_empty()
+        {
+            self.reveal_navigation_workspace = true;
+            return;
+        }
         if self
             .hits
             .workspaces

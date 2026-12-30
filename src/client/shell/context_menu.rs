@@ -6,6 +6,10 @@ impl ClientContextMenuOverlay {
 
         let item = |label, action| ClientContextMenuItem { label, action };
         match &self.target {
+            ClientContextMenuTarget::Section { .. } => vec![
+                item("Rename section", Action::Rename),
+                item("Delete section…", Action::Close),
+            ],
             ClientContextMenuTarget::Workspace { is_git: false, .. } => {
                 vec![item("Rename", Action::Rename), item("Close", Action::Close)]
             }
@@ -192,6 +196,7 @@ impl ClientShellState {
             return;
         };
         match menu.target {
+            ClientContextMenuTarget::Section { index } => self.edit_section(index, action),
             ClientContextMenuTarget::Workspace {
                 workspace_id,
                 close_group,

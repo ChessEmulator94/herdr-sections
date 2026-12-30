@@ -56,11 +56,15 @@ pub(super) fn render_agent_panel(
     config: &ClientShellConfig,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
+    sections: &super::sections::Sections,
 ) {
     if !render_agent_panel_header(
         buffer,
         area,
-        snapshot.agent_view_label.as_deref(),
+        snapshot
+            .agent_view_label
+            .as_deref()
+            .or_else(|| (!sections.is_empty()).then_some("sections")),
         config,
         hits,
     ) {
@@ -68,6 +72,20 @@ pub(super) fn render_agent_panel(
     }
 
     let rows = agent_rows(snapshot, config, None);
+    if !sections.is_empty() {
+        hits.agent_sort_toggle = Rect::default();
+        render_sectioned_agents(
+            buffer,
+            area,
+            snapshot,
+            config,
+            agent_scroll,
+            hits,
+            sections,
+            rows,
+        );
+        return;
+    }
     render_agent_list(
         buffer,
         area,
@@ -83,6 +101,110 @@ pub(super) fn render_agent_panel(
         |buffer, rect, row, hits| {
             hits.agents.push((rect, row.pane_id.clone()));
             render_agent_row(buffer, rect, row, config);
+        },
+    );
+}
+
+fn render_sectioned_agents(
+    buffer: &mut Buffer,
+    area: Rect,
+    snapshot: &ClientShellSnapshot,
+    config: &ClientShellConfig,
+    scroll: &mut usize,
+    hits: &mut ShellHitMap,
+    sections: &super::sections::Sections,
+    rows: Vec<AgentRow>,
+) {
+    enum Row<'a> {
+        Section(usize),
+        Workspace(&'a str),
+        Agent(AgentRow),
+    }
+    let workspace_of = snapshot
+        .agents
+        .iter()
+        .map(|agent| (agent.pane_id.as_str(), agent.workspace_id.as_str()))
+        .collect::<HashMap<_, _>>();
+    let mut agents = HashMap::<&str, Vec<AgentRow>>::new();
+    for mut row in rows {
+        if let Some(&workspace_id) = workspace_of.get(row.pane_id.as_str()) {
+            use crate::ui::ResolvedTokenKind::{StateIcon, Workspace};
+            // The workspace already has its own heading above the agents.
+            for line in &mut row.rows {
+                line.retain(|token| !matches!(token.kind, Workspace(_)));
+            }
+            row.rows.retain(|line| !line.is_empty());
+            if row.rows.len() > 1
+                && matches!(row.rows[0].as_slice(), [token] if matches!(token.kind, StateIcon))
+            {
+                let mut status = row.rows.remove(0);
+                status.append(&mut row.rows[0]);
+                row.rows[0] = status;
+            }
+            agents.entry(workspace_id).or_default().push(row);
+        }
+    }
+    let buckets = sections.buckets(snapshot);
+    let mut groups = (0..=sections.names.len())
+        .map(|_| Vec::new())
+        .collect::<Vec<_>>();
+    for entry in super::sidebar::workspace_entries(snapshot, &HashSet::new()) {
+        let workspace = &snapshot.workspaces[entry.index];
+        if let Some(rows) = agents.remove(workspace.workspace_id.as_str()) {
+            let group = &mut groups[buckets[workspace.workspace_id.as_str()]];
+            group.push(Row::Workspace(&workspace.label));
+            group.extend(rows.into_iter().map(Row::Agent));
+        }
+    }
+    let mut grouped = Vec::new();
+    for (index, children) in groups.into_iter().enumerate() {
+        if children.is_empty() {
+            continue;
+        }
+        grouped.push(Row::Section(index));
+        if !sections.collapsed(index, true) {
+            grouped.extend(children);
+        }
+    }
+    render_agent_list(
+        buffer,
+        area,
+        &grouped,
+        Some(" no agents"),
+        config,
+        scroll,
+        hits,
+        |row| match row {
+            Row::Agent(agent) => agent.rows.len(),
+            _ => 1,
+        },
+        |buffer, rect, row, hits| match row {
+            Row::Section(index) => {
+                super::sections::render_heading(
+                    buffer,
+                    rect,
+                    sections,
+                    *index,
+                    true,
+                    false,
+                    &config.palette,
+                );
+                hits.agent_sections.push((rect, *index));
+            }
+            Row::Workspace(label) => put_text(
+                buffer,
+                rect.x,
+                rect.y,
+                rect.width,
+                &format!("   {label}"),
+                Style::default().fg(config.palette.text),
+            ),
+            Row::Agent(agent) => {
+                let indent = rect.width.min(4);
+                let inner = Rect::new(rect.x + indent, rect.y, rect.width - indent, rect.height);
+                hits.agents.push((rect, agent.pane_id.clone()));
+                render_agent_row(buffer, inner, agent, config);
+            }
         },
     );
 }
