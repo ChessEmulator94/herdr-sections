@@ -116,7 +116,7 @@ fn render_sectioned_agents(
     rows: Vec<AgentRow>,
 ) {
     enum Row<'a> {
-        Section(usize),
+        Section(usize, Option<super::sections::HiddenRows>),
         Workspace(&'a str),
         Agent(AgentRow),
     }
@@ -144,26 +144,35 @@ fn render_sectioned_agents(
             agents.entry(workspace_id).or_default().push(row);
         }
     }
-    let buckets = sections.buckets(snapshot);
-    let mut groups = (0..=sections.names.len())
-        .map(|_| Vec::new())
-        .collect::<Vec<_>>();
-    for entry in super::sidebar::workspace_entries(snapshot, &HashSet::new()) {
-        let workspace = &snapshot.workspaces[entry.index];
-        if let Some(rows) = agents.remove(workspace.workspace_id.as_str()) {
-            let group = &mut groups[buckets[workspace.workspace_id.as_str()]];
-            group.push(Row::Workspace(&workspace.label));
-            group.extend(rows.into_iter().map(Row::Agent));
-        }
-    }
+    let status_of = snapshot
+        .agents
+        .iter()
+        .map(|agent| (agent.pane_id.as_str(), agent.agent_status))
+        .collect::<HashMap<_, _>>();
+    let entries = super::sidebar::workspace_entries(snapshot, &HashSet::new());
     let mut grouped = Vec::new();
-    for (index, children) in groups.into_iter().enumerate() {
-        if children.is_empty() {
+    for (index, group) in sections.arrange(snapshot, entries).into_iter().enumerate() {
+        let spaces = group
+            .into_iter()
+            .map(|entry| &snapshot.workspaces[entry.index])
+            .filter_map(|space| Some((space, agents.remove(space.workspace_id.as_str())?)))
+            .collect::<Vec<_>>();
+        if spaces.is_empty() {
             continue;
         }
-        grouped.push(Row::Section(index));
-        if !sections.collapsed(index, true) {
-            grouped.extend(children);
+        if sections.collapsed(index, true) {
+            let hidden = spaces
+                .iter()
+                .flat_map(|(_, rows)| rows)
+                .filter_map(|row| status_of.get(row.pane_id.as_str()).copied())
+                .collect();
+            grouped.push(Row::Section(index, Some(hidden)));
+            continue;
+        }
+        grouped.push(Row::Section(index, None));
+        for (space, rows) in spaces {
+            grouped.push(Row::Workspace(&space.label));
+            grouped.extend(rows.into_iter().map(Row::Agent));
         }
     }
     render_agent_list(
@@ -179,16 +188,14 @@ fn render_sectioned_agents(
             _ => 1,
         },
         |buffer, rect, row, hits| match row {
-            Row::Section(index) => {
-                super::sections::render_heading(
-                    buffer,
-                    rect,
+            Row::Section(index, hidden) => {
+                super::sections::Heading {
                     sections,
-                    *index,
-                    true,
-                    false,
-                    &config.palette,
-                );
+                    index: *index,
+                    hidden: *hidden,
+                    drop_target: false,
+                }
+                .render(buffer, rect, config);
                 hits.agent_sections.push((rect, *index));
             }
             Row::Workspace(label) => put_text(

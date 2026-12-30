@@ -584,6 +584,52 @@ impl ClientShellState {
             .map(|(_, target)| target)
     }
 
+    fn space_section_at(&self, point: (u16, u16)) -> Option<usize> {
+        self.hits
+            .space_sections
+            .iter()
+            .find_map(|(rect, index)| super::contains(*rect, point).then_some(*index))
+    }
+
+    /// A Space dropped between two others joins the section it was dropped in.
+    fn adopt_drop_section(
+        &mut self,
+        source_workspace_id: &str,
+        before_workspace_id: Option<&str>,
+        row: u16,
+        outcome: &mut ClientShellInput,
+    ) {
+        if !self.shows_space_sections() {
+            return;
+        }
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return;
+        };
+        // A drop line sits above the Space it precedes. The only other slot is
+        // the one below the last visible Space.
+        let Some(neighbour) = self
+            .hits
+            .workspaces
+            .iter()
+            .find(|hit| {
+                Some(hit.workspace_id.as_str()) == before_workspace_id
+                    && hit.rect.y.saturating_sub(1) == row
+            })
+            .or(self.hits.workspaces.last())
+        else {
+            return;
+        };
+        let buckets = self.sections.buckets(snapshot);
+        let index = buckets.get(neighbour.workspace_id.as_str()).copied();
+        if index.is_none() || index == buckets.get(source_workspace_id).copied() {
+            return;
+        }
+        let section = index
+            .and_then(|index| self.sections.name(index))
+            .map(str::to_owned);
+        self.assign_section(source_workspace_id.to_owned(), section.as_deref(), outcome);
+    }
+
     fn workspace_move_method(
         &self,
         source_workspace_id: &str,
@@ -1223,10 +1269,7 @@ impl ClientShellState {
                     return;
                 }
                 Some(ClientChromeDrag::Workspace { .. }) => {
-                    self.hovered_section =
-                        self.hits.space_sections.iter().find_map(|(rect, index)| {
-                            super::contains(*rect, point).then_some(*index)
-                        });
+                    self.hovered_section = self.space_section_at(point);
                     let target = self
                         .hovered_section
                         .is_none()
@@ -1252,10 +1295,7 @@ impl ClientShellState {
                     let source_workspace_id = press.workspace_id.clone();
                     let draggable = self.endpoint_workspace_is_draggable(press);
                     if draggable {
-                        self.hovered_section =
-                            self.hits.space_sections.iter().find_map(|(rect, index)| {
-                                super::contains(*rect, point).then_some(*index)
-                            });
+                        self.hovered_section = self.space_section_at(point);
                         let target = self
                             .hovered_section
                             .is_none()
@@ -1333,13 +1373,16 @@ impl ClientShellState {
                         target,
                     } => {
                         self.hovered_section = None;
-                        if let Some(index) =
-                            self.hits.space_sections.iter().find_map(|(rect, index)| {
-                                super::contains(*rect, point).then_some(*index)
-                            })
-                        {
-                            self.assign_section(source_workspace_id, index, outcome);
-                        } else if let Some((before_workspace_id, _)) = target {
+                        if let Some(index) = self.space_section_at(point) {
+                            let section = self.sections.name(index).map(str::to_owned);
+                            self.assign_section(source_workspace_id, section.as_deref(), outcome);
+                        } else if let Some((before_workspace_id, row)) = target {
+                            self.adopt_drop_section(
+                                &source_workspace_id,
+                                before_workspace_id.as_deref(),
+                                row,
+                                outcome,
+                            );
                             if let Some(method) = self.workspace_move_method(
                                 &source_workspace_id,
                                 before_workspace_id.as_deref(),
@@ -1997,7 +2040,7 @@ impl ClientShellState {
                 self.chrome_drag = None;
                 self.hovered_section = None;
                 if super::contains(self.hits.new_section, point) {
-                    self.open_section_name(None);
+                    self.open_section_name();
                     outcome.repaint = true;
                     return;
                 }

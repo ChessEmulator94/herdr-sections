@@ -248,30 +248,30 @@ pub(crate) fn render_sidebar(
     let mut entries = Vec::new();
     let mut focused_section = None;
     let mut selected_section = None;
+    // Statuses behind each heading, including Spaces in collapsed worktree groups.
+    let mut statuses = vec![Vec::new(); state.sections.names.len() + 1];
     if grouped {
         let buckets = state.sections.buckets(snapshot);
-        let mut sections = (0..=state.sections.names.len())
-            .map(|_| Vec::new())
-            .collect::<Vec<_>>();
-        for entry in spaces {
-            let workspace = &snapshot.workspaces[entry.index];
-            let index = buckets[workspace.workspace_id.as_str()];
-            let selected = state.selected_workspace_id.is_some_and(|target| {
-                target.matches(state.active_endpoint_id, &workspace.workspace_id)
-            });
-            if workspace.focused {
-                focused_section = Some(index);
-            }
-            if selected {
-                selected_section = Some(index);
-            }
-            if !state.sections.collapsed(index, false) {
-                sections[index].push(SpaceRow::Space(entry));
-            }
+        for workspace in &snapshot.workspaces {
+            statuses[buckets[workspace.workspace_id.as_str()]].push(workspace.agent_status);
         }
-        for (index, children) in sections.into_iter().enumerate() {
+        let groups = state.sections.arrange(snapshot, spaces);
+        for (index, group) in groups.into_iter().enumerate() {
+            for entry in &group {
+                let workspace = &snapshot.workspaces[entry.index];
+                if workspace.focused {
+                    focused_section = Some(index);
+                }
+                if state.selected_workspace_id.is_some_and(|target| {
+                    target.matches(state.active_endpoint_id, &workspace.workspace_id)
+                }) {
+                    selected_section = Some(index);
+                }
+            }
             entries.push(SpaceRow::Section(index));
-            entries.extend(children);
+            if !state.sections.collapsed(index, false) {
+                entries.extend(group.into_iter().map(SpaceRow::Space));
+            }
         }
     } else {
         entries.extend(spaces.into_iter().map(SpaceRow::Space));
@@ -387,15 +387,16 @@ pub(crate) fn render_sidebar(
                         buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
                     }
                 }
-                super::sections::render_heading(
-                    buffer,
-                    rect,
-                    state.sections,
-                    *index,
-                    false,
-                    state.hovered_section == Some(*index),
-                    palette,
-                );
+                super::sections::Heading {
+                    sections: state.sections,
+                    index: *index,
+                    hidden: state
+                        .sections
+                        .collapsed(*index, false)
+                        .then(|| statuses[*index].iter().copied().collect()),
+                    drop_target: state.hovered_section == Some(*index),
+                }
+                .render(buffer, rect, config);
                 hits.space_sections.push((rect, *index));
                 y += 1;
                 continue;

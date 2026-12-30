@@ -536,6 +536,12 @@
           "description": "Open the dialog to create a section in the local Spaces sidebar."
         },
         {
+          "key": "keys.move_space_to_section",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Move the selected workspace to a section of the local Spaces sidebar. Unset by default."
+        },
+        {
           "key": "keys.close_workspace",
           "type": "keybinding",
           "default": "\"prefix+shift+d\"",

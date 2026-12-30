@@ -30,6 +30,7 @@ mod overlay_input;
 mod preferences;
 mod render;
 mod scroll;
+mod section_dialogs;
 mod sections;
 mod settings;
 mod state;

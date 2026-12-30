@@ -530,12 +530,17 @@ pub(super) enum ClientContextMenuAction {
     Zoom,
     ToggleRightClickPassthrough,
     ClosePane,
+    MoveToSection,
+    MoveSectionUp,
+    MoveSectionDown,
 }
 
 #[derive(Debug)]
 pub(super) enum ClientContextMenuTarget {
     Section {
-        index: usize,
+        name: String,
+        first: bool,
+        last: bool,
     },
     Workspace {
         workspace_id: String,
@@ -544,6 +549,7 @@ pub(super) enum ClientContextMenuTarget {
         has_worktree_children: bool,
         close_group: bool,
         collapsed: bool,
+        sections: bool,
     },
     Tab {
         tab_id: String,
@@ -589,7 +595,7 @@ pub(super) struct ClientConfirmCloseOverlay {
 
 #[derive(Debug)]
 pub(super) enum ClientShellOverlay {
-    Section(super::sections::Dialog),
+    Section(super::section_dialogs::Dialog),
     Onboarding,
     ProductAnnouncement(crate::app::state::ProductAnnouncementState),
     ReleaseNotes(crate::app::state::ReleaseNotesState),
@@ -1216,11 +1222,7 @@ impl ClientShellState {
     }
 
     pub(super) fn reveal_workspace(&mut self, workspace_id: &str) {
-        if self.endpoints.len() == 1
-            && self.active_endpoint_id.is_local()
-            && !self.sidebar_collapsed
-            && !self.sections.is_empty()
-        {
+        if self.shows_space_sections() {
             self.reveal_navigation_workspace = true;
             return;
         }
@@ -1609,6 +1611,7 @@ impl ClientShellState {
                 Some(_) => {}
             }
         }
+        self.forget_closed_spaces(&snapshot);
         self.snapshot = Some(snapshot);
         self.reconcile_pending_workspace_highlight();
         let pending_surface = self.pending_pane_surface.take();

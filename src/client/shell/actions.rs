@@ -103,7 +103,14 @@ impl ClientShellState {
                 }
                 if action == crate::input::KeybindAction::NewSpaceSection {
                     if self.uses_space_sections() {
-                        self.open_section_name(None);
+                        self.open_section_name();
+                        outcome.repaint = true;
+                    }
+                    return;
+                }
+                if action == crate::input::KeybindAction::MoveSpaceToSection {
+                    if let Some(workspace_id) = self.workspace_action_id() {
+                        self.open_move_to_section(&workspace_id);
                         outcome.repaint = true;
                     }
                     return;
@@ -587,7 +594,7 @@ impl ClientShellState {
                     workspace, ..
                 }) = &result
                 {
-                    self.prompt_workspace_section(
+                    self.place_new_workspace(
                         workspace.workspace_id.clone(),
                         workspace.label.clone(),
                         pending.source_workspace.as_deref(),

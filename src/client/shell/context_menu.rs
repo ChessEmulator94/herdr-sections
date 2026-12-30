@@ -6,10 +6,65 @@ impl ClientContextMenuOverlay {
 
         let item = |label, action| ClientContextMenuItem { label, action };
         match &self.target {
-            ClientContextMenuTarget::Section { .. } => vec![
-                item("Rename section", Action::Rename),
-                item("Delete section…", Action::Close),
+            ClientContextMenuTarget::Section { first, last, .. } => {
+                let mut items = vec![item("Rename section", Action::Rename)];
+                if !first {
+                    items.push(item("Move up", Action::MoveSectionUp));
+                }
+                if !last {
+                    items.push(item("Move down", Action::MoveSectionDown));
+                }
+                items.push(item("Delete section…", Action::Close));
+                items
+            }
+            ClientContextMenuTarget::Workspace { sections: true, .. } => {
+                let mut items = self.workspace_items();
+                items.push(item("Move to section…", Action::MoveToSection));
+                items
+            }
+            ClientContextMenuTarget::Workspace { .. } => self.workspace_items(),
+            ClientContextMenuTarget::Tab { .. } => vec![
+                item("New tab", Action::NewTab),
+                item("Rename", Action::Rename),
+                item("Close", Action::Close),
             ],
+            ClientContextMenuTarget::Pane {
+                source_pane_id,
+                has_manual_label,
+                right_click_passthrough,
+                ..
+            } => {
+                let mut items = vec![item("Rename pane", Action::RenamePane)];
+                if *has_manual_label {
+                    items.push(item("Clear pane name", Action::ClearPaneName));
+                }
+                if source_pane_id.is_some() {
+                    items.push(item("Swap with focused pane", Action::SwapWithFocusedPane));
+                }
+                items.extend([
+                    item("Split right", Action::SplitRight),
+                    item("Split down", Action::SplitDown),
+                    item("Zoom", Action::Zoom),
+                    item(
+                        if *right_click_passthrough {
+                            "Use Herdr right-click menu"
+                        } else {
+                            "Send right-clicks to pane"
+                        },
+                        Action::ToggleRightClickPassthrough,
+                    ),
+                    item("Close pane", Action::ClosePane),
+                ]);
+                items
+            }
+        }
+    }
+
+    fn workspace_items(&self) -> Vec<ClientContextMenuItem> {
+        use ClientContextMenuAction as Action;
+
+        let item = |label, action| ClientContextMenuItem { label, action };
+        match &self.target {
             ClientContextMenuTarget::Workspace { is_git: false, .. } => {
                 vec![item("Rename", Action::Rename), item("Close", Action::Close)]
             }
@@ -49,40 +104,7 @@ impl ClientContextMenuOverlay {
                     Action::ToggleGroup,
                 ),
             ],
-            ClientContextMenuTarget::Tab { .. } => vec![
-                item("New tab", Action::NewTab),
-                item("Rename", Action::Rename),
-                item("Close", Action::Close),
-            ],
-            ClientContextMenuTarget::Pane {
-                source_pane_id,
-                has_manual_label,
-                right_click_passthrough,
-                ..
-            } => {
-                let mut items = vec![item("Rename pane", Action::RenamePane)];
-                if *has_manual_label {
-                    items.push(item("Clear pane name", Action::ClearPaneName));
-                }
-                if source_pane_id.is_some() {
-                    items.push(item("Swap with focused pane", Action::SwapWithFocusedPane));
-                }
-                items.extend([
-                    item("Split right", Action::SplitRight),
-                    item("Split down", Action::SplitDown),
-                    item("Zoom", Action::Zoom),
-                    item(
-                        if *right_click_passthrough {
-                            "Use Herdr right-click menu"
-                        } else {
-                            "Send right-clicks to pane"
-                        },
-                        Action::ToggleRightClickPassthrough,
-                    ),
-                    item("Close pane", Action::ClosePane),
-                ]);
-                items
-            }
+            _ => Vec::new(),
         }
     }
 }
@@ -120,6 +142,7 @@ impl ClientShellState {
                 has_worktree_children,
                 close_group,
                 collapsed,
+                sections: self.uses_space_sections(),
             },
             x,
             y,
@@ -196,7 +219,9 @@ impl ClientShellState {
             return;
         };
         match menu.target {
-            ClientContextMenuTarget::Section { index } => self.edit_section(index, action),
+            ClientContextMenuTarget::Section { name, .. } => {
+                self.activate_section_context_action(name, action, outcome)
+            }
             ClientContextMenuTarget::Workspace {
                 workspace_id,
                 close_group,
@@ -256,6 +281,7 @@ impl ClientShellState {
             ClientContextMenuAction::Close => {
                 self.request_workspace_close(workspace_id, Some(close_group), outcome);
             }
+            ClientContextMenuAction::MoveToSection => self.open_move_to_section(&workspace_id),
             ClientContextMenuAction::NewWorktree => {
                 self.begin_worktree_action_for(KeybindAction::NewWorktree, workspace_id, outcome)
             }

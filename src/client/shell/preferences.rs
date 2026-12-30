@@ -59,7 +59,9 @@ pub(super) fn path_for_remote_endpoint(target: &str, session: &str) -> PathBuf {
 
 pub(super) fn load(path: &Path) -> Option<ClientChromePreferences> {
     let content = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&content).ok()
+    let mut preferences: ClientChromePreferences = serde_json::from_str(&content).ok()?;
+    preferences.sections.repair();
+    Some(preferences)
 }
 
 pub(super) fn store(path: &Path, preferences: ClientChromePreferences) -> Result<(), String> {

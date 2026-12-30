@@ -26,7 +26,15 @@ impl ClientShellState {
         );
     }
 
+    /// Saves sidebar layout and collapse state. Sections are left as saved, since
+    /// another client of this session may have changed them.
     pub(super) fn persist_chrome_preferences(&mut self, outcome: &mut ClientShellInput) {
+        self.reload_sections();
+        self.store_chrome_preferences(outcome);
+    }
+
+    /// Saves everything, including this client's sections.
+    pub(super) fn store_chrome_preferences(&mut self, outcome: &mut ClientShellInput) {
         let Some(path) = self.config.preferences_path.as_deref() else {
             return;
         };

@@ -131,6 +131,10 @@ pub(crate) fn keybind_help_groups(
                     binding_label(&keybinds.new_space_section),
                     "create space section",
                 ),
+                entry(
+                    binding_label(&keybinds.move_space_to_section),
+                    "move space to section",
+                ),
                 entry(binding_label(&keybinds.new_worktree), "new worktree"),
                 entry(binding_label(&keybinds.open_worktree), "open worktree"),
                 entry(

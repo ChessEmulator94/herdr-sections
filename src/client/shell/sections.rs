@@ -1,20 +1,28 @@
-use super::*;
+//! User-defined sections of the local sidebar.
+//!
+//! Sections are presentation state: the server never sees them. A section is
+//! addressed by its position in [`Sections::names`]; the position one past the
+//! end is the implicit "Ungrouped" bucket. Positions are only meaningful for one
+//! revision of the data, so anything that outlives a frame (dialogs, menus)
+//! refers to a section by name, which is unique ignoring case.
 
-#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::*;
+use crate::api::schema::AgentStatus;
+
+const UNGROUPED: &str = "Ungrouped";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
 pub(super) struct Sections {
-    #[serde(default)]
-    pub names: Vec<String>,
-    #[serde(default)]
-    membership: HashMap<String, usize>,
-    #[serde(default)]
-    collapsed_spaces: HashSet<usize>,
-    #[serde(default)]
-    collapsed_agents: HashSet<usize>,
-    #[serde(default)]
+    pub(super) names: Vec<String>,
+    membership: BTreeMap<String, usize>,
+    collapsed_spaces: BTreeSet<usize>,
+    collapsed_agents: BTreeSet<usize>,
+    /// Keeps the Ungrouped heading after the last named section is deleted.
     keep_ungrouped: bool,
-    #[serde(default)]
     ungrouped_spaces_collapsed: bool,
-    #[serde(default)]
     ungrouped_agents_collapsed: bool,
 }
 
@@ -23,87 +31,151 @@ impl Sections {
         self.names.is_empty() && !self.keep_ungrouped
     }
 
+    /// Drops references to sections that do not exist, so a damaged file cannot
+    /// make Spaces jump into a section that is created later.
+    pub(super) fn repair(&mut self) {
+        let count = self.names.len();
+        self.membership.retain(|_, index| *index < count);
+        self.collapsed_spaces.retain(|index| *index < count);
+        self.collapsed_agents.retain(|index| *index < count);
+    }
+
     pub(super) fn bucket(&self, workspace_id: &str) -> usize {
         self.membership
             .get(workspace_id)
             .copied()
-            .filter(|&index| index < self.names.len())
             .unwrap_or(self.names.len())
     }
 
-    pub(super) fn label(&self, index: usize) -> &str {
-        self.names.get(index).map_or("Ungrouped", String::as_str)
+    /// The section's name, or `None` for Ungrouped.
+    pub(super) fn name(&self, index: usize) -> Option<&str> {
+        self.names.get(index).map(String::as_str)
+    }
+
+    pub(super) fn position(&self, name: &str) -> Option<usize> {
+        let name = name.to_lowercase();
+        self.names
+            .iter()
+            .position(|other| other.to_lowercase() == name)
+    }
+
+    /// Inverse of [`Self::name`]. Fails when a named section no longer exists.
+    fn resolve(&self, name: Option<&str>) -> Option<usize> {
+        name.map_or(Some(self.names.len()), |name| self.position(name))
+    }
+
+    pub(super) fn push(&mut self, name: String) {
+        self.names.push(name);
+    }
+
+    /// Why `name` cannot be used, ignoring the section currently called `current`.
+    pub(super) fn name_error(&self, name: &str, current: Option<&str>) -> Option<&'static str> {
+        if name.is_empty() {
+            return Some("Enter a section name");
+        }
+        let taken = self.position(name);
+        let own = current.and_then(|current| self.position(current));
+        (name.to_lowercase() == UNGROUPED.to_lowercase() || (taken.is_some() && taken != own))
+            .then_some("That section name is already in use")
     }
 
     pub(super) fn collapsed(&self, index: usize, agents: bool) -> bool {
-        if index == self.names.len() {
-            if agents {
-                self.ungrouped_agents_collapsed
-            } else {
-                self.ungrouped_spaces_collapsed
-            }
-        } else if agents {
-            self.collapsed_agents.contains(&index)
-        } else {
-            self.collapsed_spaces.contains(&index)
+        match (index < self.names.len(), agents) {
+            (true, true) => self.collapsed_agents.contains(&index),
+            (true, false) => self.collapsed_spaces.contains(&index),
+            (false, true) => self.ungrouped_agents_collapsed,
+            (false, false) => self.ungrouped_spaces_collapsed,
         }
     }
 
+    fn set_collapsed(&mut self, index: usize, agents: bool, collapsed: bool) {
+        if index < self.names.len() {
+            let set = if agents {
+                &mut self.collapsed_agents
+            } else {
+                &mut self.collapsed_spaces
+            };
+            if collapsed {
+                set.insert(index);
+            } else {
+                set.remove(&index);
+            }
+        } else if agents {
+            self.ungrouped_agents_collapsed = collapsed;
+        } else {
+            self.ungrouped_spaces_collapsed = collapsed;
+        }
+    }
+
+    /// Moves a Space and expands the destination so it stays visible.
     fn assign(&mut self, workspace_id: String, index: usize) {
         if index < self.names.len() {
             self.membership.insert(workspace_id, index);
-            self.collapsed_spaces.remove(&index);
         } else {
             self.membership.remove(&workspace_id);
-            self.ungrouped_spaces_collapsed = false;
         }
+        self.set_collapsed(index, false, false);
     }
 
-    fn delete(&mut self, index: usize, snapshot: Option<&ClientShellSnapshot>) {
-        if index >= self.names.len() {
-            return;
-        }
-        if let Some(snapshot) = snapshot {
-            for (id, bucket) in self.buckets(snapshot) {
-                if bucket == index {
-                    self.membership.remove(id);
-                }
-            }
-        }
-        self.names.remove(index);
-        self.keep_ungrouped = true;
-        self.membership.retain(|_, bucket| {
-            if *bucket == index {
-                return false;
-            }
-            if *bucket > index {
-                *bucket -= 1;
-            }
-            true
-        });
-        for collapsed in [&mut self.collapsed_spaces, &mut self.collapsed_agents] {
-            *collapsed = collapsed
-                .drain()
-                .filter(|&i| i != index)
-                .map(|i| i - usize::from(i > index))
+    /// Rewrites every stored position. `None` drops whatever referred to it.
+    fn reindex(&mut self, position: impl Fn(usize) -> Option<usize>) {
+        self.membership = std::mem::take(&mut self.membership)
+            .into_iter()
+            .filter_map(|(id, index)| Some((id, position(index)?)))
+            .collect();
+        for set in [&mut self.collapsed_spaces, &mut self.collapsed_agents] {
+            *set = std::mem::take(set)
+                .into_iter()
+                .filter_map(&position)
                 .collect();
         }
     }
 
+    fn delete(&mut self, index: usize) {
+        if index >= self.names.len() {
+            return;
+        }
+        self.names.remove(index);
+        self.keep_ungrouped = true;
+        self.reindex(|i| match i.cmp(&index) {
+            std::cmp::Ordering::Less => Some(i),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(i - 1),
+        });
+    }
+
+    fn swap(&mut self, a: usize, b: usize) {
+        if a.max(b) >= self.names.len() {
+            return;
+        }
+        self.names.swap(a, b);
+        self.reindex(|i| {
+            Some(if i == a {
+                b
+            } else if i == b {
+                a
+            } else {
+                i
+            })
+        });
+    }
+
+    /// Forgets Spaces that no longer exist. Herdr hands out the ID of a closed
+    /// Space again after a server restart, and the new Space must not inherit
+    /// the old one's section.
+    fn retain_spaces(&mut self, exists: impl Fn(&str) -> bool) -> bool {
+        let before = self.membership.len();
+        self.membership.retain(|id, _| exists(id));
+        self.membership.len() != before
+    }
+
+    /// The section of every Space, keeping Herdr's Git worktree blocks together:
+    /// a linked checkout follows its visible parent, while a checkout without one
+    /// keeps its own assignment.
     pub(super) fn buckets<'a>(&self, snapshot: &'a ClientShellSnapshot) -> HashMap<&'a str, usize> {
-        // Keep Herdr's Git worktree blocks together. A linked checkout follows
-        // its visible parent; standalone checkouts keep their own assignment.
         let mut parents = HashMap::new();
-        for workspace in &snapshot.workspaces {
-            if let Some(tree) = workspace
-                .worktree
-                .as_ref()
-                .filter(|tree| !tree.is_linked_worktree)
-            {
-                parents
-                    .entry(tree.key.as_str())
-                    .or_insert_with(|| self.bucket(&workspace.workspace_id));
-            }
+        for (worktree, id) in snapshot.workspaces.iter().filter_map(parent_checkout) {
+            parents.entry(worktree).or_insert_with(|| self.bucket(id));
         }
         snapshot
             .workspaces
@@ -119,273 +191,223 @@ impl Sections {
             })
             .collect()
     }
-}
 
-pub(super) fn render_heading(
-    buffer: &mut Buffer,
-    rect: Rect,
-    sections: &Sections,
-    index: usize,
-    agents: bool,
-    drop_target: bool,
-    palette: &Palette,
-) {
-    let marker = if sections.collapsed(index, agents) {
-        "▸"
-    } else {
-        "▾"
-    };
-    let style = if drop_target {
-        Style::default()
-            .fg(super::panel_contrast_fg(palette))
-            .bg(palette.accent)
-    } else {
-        Style::default().fg(palette.text)
-    }
-    .add_modifier(Modifier::BOLD);
-    if drop_target {
-        buffer.set_style(rect, style);
-    }
-    super::render::put_text(
-        buffer,
-        rect.x,
-        rect.y,
-        rect.width,
-        &format!(" {marker} {}", sections.label(index)),
-        style,
-    );
-}
-
-#[derive(Debug)]
-pub(super) struct Placement {
-    workspace_id: String,
-    pub(super) label: String,
-    choices: Vec<SectionChoice>,
-    pub(super) selected: usize,
-}
-
-#[derive(Debug)]
-struct SectionChoice {
-    label: String,
-    spaces: Vec<String>,
-    expanded: bool,
-}
-
-pub(super) struct ChoiceRow<'a> {
-    pub(super) label: &'a str,
-    pub(super) disclosure: Option<bool>,
-    pub(super) child: bool,
-    choice: usize,
-}
-
-impl Placement {
-    pub(super) fn rows(&self) -> Vec<ChoiceRow<'_>> {
-        let mut rows = Vec::new();
-        for (choice, section) in self.choices.iter().enumerate() {
-            rows.push(ChoiceRow {
-                label: &section.label,
-                disclosure: Some(section.expanded),
-                child: false,
-                choice,
-            });
-            if section.expanded {
-                let mut spaces = section.spaces.iter().map(String::as_str).peekable();
-                if spaces.peek().is_none() {
-                    rows.push(ChoiceRow {
-                        label: "No Spaces yet",
-                        disclosure: None,
-                        child: true,
-                        choice,
-                    });
-                } else {
-                    rows.extend(spaces.map(|label| ChoiceRow {
-                        label,
-                        disclosure: None,
-                        child: true,
-                        choice,
-                    }));
-                }
-            }
+    /// Splits sidebar entries by section, in display order. The last group is
+    /// always Ungrouped.
+    pub(super) fn arrange(
+        &self,
+        snapshot: &ClientShellSnapshot,
+        entries: Vec<WorkspaceEntry>,
+    ) -> Vec<Vec<WorkspaceEntry>> {
+        let buckets = self.buckets(snapshot);
+        let mut groups = Vec::new();
+        groups.resize_with(self.names.len() + 1, Vec::new);
+        for entry in entries {
+            let id = snapshot.workspaces[entry.index].workspace_id.as_str();
+            groups[buckets[id]].push(entry);
         }
-        for (offset, label) in ["+ Create a section…", "Leave ungrouped"]
+        groups
+    }
+}
+
+fn parent_checkout(workspace: &ClientShellWorkspace) -> Option<(&str, &str)> {
+    workspace
+        .worktree
+        .as_ref()
+        .filter(|tree| !tree.is_linked_worktree)
+        .map(|tree| (tree.key.as_str(), workspace.workspace_id.as_str()))
+}
+
+/// The Space whose assignment decides where `workspace_id` is shown.
+pub(super) fn section_owner<'a>(
+    snapshot: &'a ClientShellSnapshot,
+    workspace_id: &'a str,
+) -> &'a str {
+    snapshot
+        .workspaces
+        .iter()
+        .find(|workspace| workspace.workspace_id == workspace_id)
+        .and_then(|workspace| workspace.worktree.as_ref())
+        .filter(|tree| tree.is_linked_worktree)
+        .and_then(|tree| {
+            snapshot
+                .workspaces
+                .iter()
+                .filter_map(parent_checkout)
+                .find_map(|(key, id)| (key == tree.key).then_some(id))
+        })
+        .unwrap_or(workspace_id)
+}
+
+/// What a collapsed heading still tells about the rows it hides.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct HiddenRows {
+    count: usize,
+    status: Option<AgentStatus>,
+}
+
+impl FromIterator<AgentStatus> for HiddenRows {
+    fn from_iter<T: IntoIterator<Item = AgentStatus>>(statuses: T) -> Self {
+        statuses
             .into_iter()
-            .enumerate()
-        {
-            rows.push(ChoiceRow {
-                label,
-                disclosure: None,
-                child: false,
-                choice: self.choices.len() + offset,
-            });
-        }
-        rows
-    }
-
-    fn navigate(&mut self, key: KeyCode) -> bool {
-        let rows = self.rows();
-        match key {
-            KeyCode::Char('j') | KeyCode::Down => {
-                self.selected = (self.selected + 1).min(rows.len() - 1)
-            }
-            KeyCode::Char('k') | KeyCode::Up => self.selected = self.selected.saturating_sub(1),
-            KeyCode::Char('h' | 'l') | KeyCode::Left | KeyCode::Right => {
-                let choice = rows[self.selected].choice;
-                if choice >= self.choices.len() {
-                    return false;
-                }
-                let expanded = matches!(key, KeyCode::Char('l') | KeyCode::Right);
-                if !expanded {
-                    if let Some(header) = rows.iter().position(|row| row.choice == choice) {
-                        self.selected = header;
-                    }
-                }
-                self.choices[choice].expanded = expanded;
-            }
-            _ => return false,
-        }
-        true
+            .fold(Self::default(), |hidden, status| Self {
+                count: hidden.count + 1,
+                status: hidden
+                    .status
+                    .into_iter()
+                    .chain([status])
+                    .max_by_key(|status| status_priority(*status)),
+            })
     }
 }
 
-#[derive(Debug)]
-pub(super) enum Dialog {
-    Place(Placement),
-    Name {
-        workspace: Option<(String, String)>,
-        rename_index: Option<usize>,
-        input: TextEditor,
-        error: Option<&'static str>,
-    },
-    Delete {
-        index: usize,
-        name: String,
-    },
+pub(super) struct Heading<'a> {
+    pub(super) sections: &'a Sections,
+    pub(super) index: usize,
+    /// Present exactly when the section is collapsed.
+    pub(super) hidden: Option<HiddenRows>,
+    pub(super) drop_target: bool,
+}
+
+impl Heading<'_> {
+    pub(super) fn render(&self, buffer: &mut Buffer, rect: Rect, config: &ClientShellConfig) {
+        let palette = &config.palette;
+        let style = if self.drop_target {
+            Style::default()
+                .fg(super::panel_contrast_fg(palette))
+                .bg(palette.accent)
+        } else {
+            Style::default().fg(palette.text)
+        }
+        .add_modifier(Modifier::BOLD);
+        if self.drop_target {
+            buffer.set_style(rect, style);
+        }
+        let mut label_width = rect.width;
+        if let Some(hidden) = self.hidden.filter(|hidden| hidden.count > 0) {
+            // A collapsed section must not hide that an agent needs attention.
+            let status = hidden
+                .status
+                .filter(|status| !matches!(status, AgentStatus::Idle | AgentStatus::Unknown));
+            let count = hidden.count.to_string();
+            // The count, then a space and the status, then a blank last cell.
+            let width = count.len() as u16 + if status.is_some() { 3 } else { 1 };
+            if rect.width > width + 6 {
+                label_width = rect.width - width - 1;
+                let on_accent = |other: Style| if self.drop_target { style } else { other };
+                super::render::put_text(
+                    buffer,
+                    rect.right() - width,
+                    rect.y,
+                    count.len() as u16,
+                    &count,
+                    on_accent(Style::default().fg(palette.overlay0)),
+                );
+                if let Some(status) = status {
+                    super::render::put_text(
+                        buffer,
+                        rect.right() - 2,
+                        rect.y,
+                        1,
+                        status_icon(status, config.status_indicators),
+                        on_accent(Style::default().fg(status_color(status, palette))),
+                    );
+                }
+            }
+        }
+        let marker = if self.hidden.is_some() { "▸" } else { "▾" };
+        let name = self.sections.name(self.index).unwrap_or(UNGROUPED);
+        super::render::put_text(
+            buffer,
+            rect.x,
+            rect.y,
+            label_width,
+            &format!(" {marker} {name}"),
+            style,
+        );
+    }
 }
 
 impl ClientShellState {
-    pub(super) fn open_section_name(&mut self, workspace: Option<(String, String)>) {
-        self.overlay = Some(ClientShellOverlay::Section(Dialog::Name {
-            workspace,
-            rename_index: None,
-            input: TextEditor::default(),
-            error: None,
-        }));
-    }
-
-    pub(super) fn open_section_context_menu(&mut self, index: usize, x: u16, y: u16) {
-        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
-            target: ClientContextMenuTarget::Section { index },
-            x,
-            y,
-            highlighted: 0,
-        }));
-    }
-
-    pub(super) fn edit_section(&mut self, index: usize, action: ClientContextMenuAction) {
-        let Some(name) = self.sections.names.get(index) else {
-            return;
-        };
-        let dialog = match action {
-            ClientContextMenuAction::Rename => Dialog::Name {
-                workspace: None,
-                rename_index: Some(index),
-                input: TextEditor::new(name, false),
-                error: None,
-            },
-            ClientContextMenuAction::Close => Dialog::Delete {
-                index,
-                name: name.clone(),
-            },
-            _ => return,
-        };
-        self.overlay = Some(ClientShellOverlay::Section(dialog));
-    }
-
-    pub(super) fn confirm_section_dialog(&mut self, outcome: &mut ClientShellInput) {
-        if let Some(ClientShellOverlay::Section(Dialog::Delete { index, .. })) =
-            self.overlay.as_ref()
-        {
-            self.sections.delete(*index, self.snapshot.as_deref());
-            self.overlay = None;
-            self.reveal_focused_workspace = true;
-            outcome.repaint = true;
-            self.persist_chrome_preferences(outcome);
-        } else {
-            self.save_section_name(outcome);
-        }
-    }
-
+    /// Sections apply to the full sidebar of a single local server.
     pub(super) fn uses_space_sections(&self) -> bool {
         self.endpoints.len() == 1
             && self.active_endpoint_id.is_local()
             && !self.mobile_layout_active()
     }
 
-    pub(super) fn prompt_workspace_section(
-        &mut self,
-        workspace_id: String,
-        label: String,
-        source_workspace: Option<&str>,
-    ) {
-        if self.uses_space_sections() && self.overlay.is_none() {
-            let mut choices = self
-                .sections
-                .names
-                .iter()
-                .map(|name| SectionChoice {
-                    label: name.clone(),
-                    spaces: Vec::new(),
-                    expanded: false,
-                })
-                .collect::<Vec<_>>();
-            let mut selected = 0;
-            if let Some(snapshot) = self.snapshot.as_deref() {
-                let buckets = self.sections.buckets(snapshot);
-                if let Some(index) = source_workspace
-                    .and_then(|id| buckets.get(id))
-                    .filter(|&&index| index < choices.len())
-                {
-                    selected = *index;
-                }
-                for workspace in &snapshot.workspaces {
-                    if workspace.workspace_id != workspace_id {
-                        if let Some(choice) =
-                            choices.get_mut(buckets[workspace.workspace_id.as_str()])
-                        {
-                            choice.spaces.push(workspace.label.clone());
-                        }
-                    }
-                }
-            }
-            self.overlay = Some(ClientShellOverlay::Section(Dialog::Place(Placement {
-                workspace_id,
-                label,
-                choices,
-                selected,
-            })));
+    /// Whether the expanded sidebar currently shows section headings.
+    pub(super) fn shows_space_sections(&self) -> bool {
+        self.uses_space_sections() && !self.sidebar_collapsed && !self.sections.is_empty()
+    }
+
+    /// Every client of a session shares one preferences file. Start from what is
+    /// saved, so an edit here keeps the sections another window created.
+    pub(super) fn reload_sections(&mut self) {
+        let saved = self
+            .config
+            .preferences_path
+            .as_deref()
+            .and_then(preferences::load);
+        if let Some(saved) = saved {
+            self.sections = saved.sections;
         }
     }
 
-    fn prompt_new_space_rename(&mut self, workspace_id: String, label: String) {
-        self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-            title: "Name your new Space",
-            input: TextEditor::new(&label, true),
-            target: ClientRenameTarget::Workspace { workspace_id },
-        }));
+    pub(super) fn store_sections(&mut self, outcome: &mut ClientShellInput) {
+        outcome.repaint = true;
+        self.store_chrome_preferences(outcome);
     }
 
+    /// Runs before `next` replaces the current snapshot of the active server.
+    pub(super) fn forget_closed_spaces(&mut self, next: &ClientShellSnapshot) {
+        let Some(previous) = self.snapshot.as_deref().filter(|previous| {
+            self.active_endpoint_id.is_local() && previous.boot_id == next.boot_id
+        }) else {
+            return;
+        };
+        let closed = previous
+            .workspaces
+            .iter()
+            .map(|workspace| &workspace.workspace_id)
+            .filter(|id| {
+                self.sections.membership.contains_key(*id)
+                    && next.workspaces.iter().all(|open| open.workspace_id != **id)
+            })
+            .cloned()
+            .collect::<HashSet<_>>();
+        self.forget_spaces(&closed);
+    }
+
+    pub(super) fn forget_spaces(&mut self, closed: &HashSet<String>) {
+        if closed.is_empty() {
+            return;
+        }
+        self.reload_sections();
+        if self.sections.retain_spaces(|id| !closed.contains(id)) {
+            self.store_chrome_preferences(&mut ClientShellInput::default());
+        }
+    }
+
+    /// Moves a Space to the named section, or to Ungrouped for `None`.
     pub(super) fn assign_section(
         &mut self,
         workspace_id: String,
-        index: usize,
+        section: Option<&str>,
         outcome: &mut ClientShellInput,
     ) {
+        let owner = self.snapshot.as_deref().map_or_else(
+            || workspace_id.clone(),
+            |snapshot| section_owner(snapshot, &workspace_id).to_owned(),
+        );
         self.reveal_focused_workspace |= self.snapshot.as_ref().is_some_and(|snapshot| {
             snapshot.focused_workspace_id.as_deref() == Some(workspace_id.as_str())
         });
-        self.sections.assign(workspace_id, index);
-        outcome.repaint = true;
-        self.persist_chrome_preferences(outcome);
+        self.reload_sections();
+        if let Some(index) = self.sections.resolve(section) {
+            self.sections.assign(owner, index);
+        }
+        self.store_sections(outcome);
     }
 
     pub(super) fn toggle_section(
@@ -394,151 +416,33 @@ impl ClientShellState {
         agents: bool,
         outcome: &mut ClientShellInput,
     ) {
-        if index > self.sections.names.len() {
-            return;
+        let name = self.sections.name(index).map(str::to_owned);
+        let collapse = !self.sections.collapsed(index, agents);
+        self.reload_sections();
+        if let Some(index) = self.sections.resolve(name.as_deref()) {
+            self.sections.set_collapsed(index, agents, collapse);
         }
-        if index == self.sections.names.len() {
-            let collapsed = if agents {
-                &mut self.sections.ungrouped_agents_collapsed
-            } else {
-                &mut self.sections.ungrouped_spaces_collapsed
-            };
-            *collapsed = !*collapsed;
-        } else {
-            let collapsed = if agents {
-                &mut self.sections.collapsed_agents
-            } else {
-                &mut self.sections.collapsed_spaces
-            };
-            if !collapsed.remove(&index) {
-                collapsed.insert(index);
-            }
-        }
-        outcome.repaint = true;
-        self.persist_chrome_preferences(outcome);
+        self.store_sections(outcome);
     }
 
-    pub(super) fn section_choice(&mut self, index: usize, outcome: &mut ClientShellInput) {
-        let Some(ClientShellOverlay::Section(Dialog::Place(placement))) = self.overlay.as_ref()
-        else {
-            return;
-        };
-        let Some(choice) = placement.rows().get(index).map(|row| row.choice) else {
-            return;
-        };
-        let count = placement.choices.len();
-        let workspace_id = placement.workspace_id.clone();
-        let label = placement.label.clone();
-        if choice < count {
-            self.assign_section(workspace_id.clone(), choice, outcome);
-            self.prompt_new_space_rename(workspace_id, label);
-        } else if choice == count {
-            self.open_section_name(Some((workspace_id, label)));
-        } else {
-            self.prompt_new_space_rename(workspace_id, label);
+    pub(super) fn delete_section(&mut self, name: &str, outcome: &mut ClientShellInput) {
+        self.reload_sections();
+        if let Some(index) = self.sections.position(name) {
+            self.sections.delete(index);
         }
-        outcome.repaint = true;
+        self.reveal_focused_workspace = true;
+        self.store_sections(outcome);
     }
 
-    pub(super) fn save_section_name(&mut self, outcome: &mut ClientShellInput) {
-        let Some(ClientShellOverlay::Section(Dialog::Name {
-            workspace,
-            rename_index,
-            input,
-            error,
-        })) = self.overlay.as_mut()
-        else {
-            return;
-        };
-        let name = input.trim();
-        *error = if name.is_empty() {
-            Some("Enter a section name")
-        } else if name.eq_ignore_ascii_case("Ungrouped")
-            || self
-                .sections
-                .names
-                .iter()
-                .enumerate()
-                .any(|(index, other)| {
-                    Some(index) != *rename_index && other.eq_ignore_ascii_case(name)
-                })
-        {
-            Some("That section name is already in use")
-        } else {
-            None
-        };
-        outcome.repaint = true;
-        if error.is_some() {
-            return;
+    pub(super) fn move_section(&mut self, name: &str, up: bool, outcome: &mut ClientShellInput) {
+        self.reload_sections();
+        if let Some(index) = self.sections.position(name) {
+            if up && index > 0 {
+                self.sections.swap(index, index - 1);
+            } else if !up {
+                self.sections.swap(index, index + 1);
+            }
         }
-        let index = if let Some(index) = *rename_index {
-            if let Some(current) = self.sections.names.get_mut(index) {
-                *current = name.to_owned();
-            }
-            index
-        } else {
-            let index = self.sections.names.len();
-            self.sections.names.push(name.to_owned());
-            index
-        };
-        let workspace = workspace.take();
-        self.overlay = None;
-        if let Some((workspace_id, label)) = workspace {
-            self.assign_section(workspace_id.clone(), index, outcome);
-            self.prompt_new_space_rename(workspace_id, label);
-        } else {
-            self.persist_chrome_preferences(outcome);
-        }
-    }
-
-    pub(super) fn handle_section_key(
-        &mut self,
-        key: &crate::input::TerminalKey,
-        outcome: &mut ClientShellInput,
-    ) {
-        if key.code == KeyCode::Esc {
-            self.overlay = None;
-            outcome.repaint = true;
-            return;
-        }
-        match self.overlay.as_mut() {
-            Some(ClientShellOverlay::Section(Dialog::Place(placement))) => {
-                if key.code == KeyCode::Enter {
-                    let index = placement.selected;
-                    self.section_choice(index, outcome);
-                } else {
-                    outcome.repaint |= placement.navigate(key.code);
-                }
-            }
-            Some(ClientShellOverlay::Section(Dialog::Name { input, error, .. })) => {
-                if key.code == KeyCode::Enter {
-                    self.confirm_section_dialog(outcome);
-                } else if input.handle_key(key).is_some() {
-                    *error = None;
-                    outcome.repaint = true;
-                }
-            }
-            Some(ClientShellOverlay::Section(Dialog::Delete { .. }))
-                if key.code == KeyCode::Enter =>
-            {
-                self.confirm_section_dialog(outcome);
-            }
-            _ => {}
-        }
-    }
-
-    pub(super) fn insert_section_text(dialog: &mut Dialog, text: &str) {
-        match dialog {
-            Dialog::Name { input, error, .. } => {
-                input.insert(text);
-                *error = None;
-            }
-            Dialog::Place(placement) if text.len() == 1 => {
-                if let Some(key) = text.chars().next() {
-                    placement.navigate(KeyCode::Char(key));
-                }
-            }
-            _ => {}
-        }
+        self.store_sections(outcome);
     }
 }

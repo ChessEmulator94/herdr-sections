@@ -24,6 +24,7 @@ pub(crate) enum KeybindAction {
     RemoveWorktree,
     RenameWorkspace,
     NewSpaceSection,
+    MoveSpaceToSection,
     CloseWorkspace,
     SwitchWorkspace(usize),
     SwitchTab(usize),
@@ -106,6 +107,10 @@ pub(crate) fn resolve_non_indexed_action(
         (&keybinds.remove_worktree, KeybindAction::RemoveWorktree),
         (&keybinds.rename_workspace, KeybindAction::RenameWorkspace),
         (&keybinds.new_space_section, KeybindAction::NewSpaceSection),
+        (
+            &keybinds.move_space_to_section,
+            KeybindAction::MoveSpaceToSection,
+        ),
         (&keybinds.close_workspace, KeybindAction::CloseWorkspace),
         (
             &keybinds.previous_workspace,

@@ -87,10 +87,10 @@ pub(crate) fn render_client_overlay(
 
 fn render_section_overlay(
     b: &mut Buffer,
-    dialog: &super::sections::Dialog,
+    dialog: &super::section_dialogs::Dialog,
     p: &Palette,
 ) -> Option<OverlayRender> {
-    use super::sections::Dialog;
+    use super::section_dialogs::{Dialog, PlacementPurpose};
     let rows = match dialog {
         Dialog::Place(placement) => placement.rows().len().min(10) as u16,
         Dialog::Name { .. } => 3,
@@ -103,13 +103,15 @@ fn render_section_overlay(
     }
     let text_style = Style::default().fg(p.text).bg(p.panel_bg);
     let title = match dialog {
-        Dialog::Place(placement) => format!("Add “{}” to a section", placement.label),
+        Dialog::Place(placement) => match placement.space.purpose {
+            PlacementPurpose::New => format!("Add “{}” to a section", placement.space.label),
+            PlacementPurpose::Move => format!("Move “{}” to a section", placement.space.label),
+        },
         Dialog::Name {
-            rename_index: Some(_),
-            ..
+            renaming: Some(_), ..
         } => "Rename section".into(),
         Dialog::Name { .. } => "Create section".into(),
-        Dialog::Delete { name, .. } => format!("Delete section “{name}”?"),
+        Dialog::Delete { name } => format!("Delete section “{name}”?"),
     };
     put_text(
         b,
@@ -169,14 +171,19 @@ fn render_section_overlay(
                 i.x,
                 i.bottom() - 1,
                 i.width,
-                "j/k ↑↓ Move · h/l ←→ Preview · Enter OK · Esc Skip",
+                match placement.space.purpose {
+                    PlacementPurpose::New => "j/k ↑↓ Move · h/l ←→ Preview · Enter OK · Esc Skip",
+                    PlacementPurpose::Move => {
+                        "j/k ↑↓ Move · h/l ←→ Preview · Enter OK · Esc Cancel"
+                    }
+                },
                 text_style,
             );
         }
         Dialog::Name {
             input,
             error,
-            rename_index,
+            renaming,
             ..
         } => {
             let rect = Rect::new(i.x, i.y + 1 + padding, i.width, 1);
@@ -194,7 +201,7 @@ fn render_section_overlay(
                 i.x,
                 footer,
                 i.width,
-                if rename_index.is_some() {
+                if renaming.is_some() {
                     "Enter Save     Esc Cancel"
                 } else {
                     "Enter Create   Esc Cancel"

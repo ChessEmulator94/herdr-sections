@@ -568,7 +568,7 @@ impl ClientShellState {
             self.overlay.as_ref(),
             Some(ClientShellOverlay::Rename(_))
                 | Some(ClientShellOverlay::Section(
-                    super::sections::Dialog::Name { .. }
+                    super::section_dialogs::Dialog::Name { .. }
                 ))
                 | Some(ClientShellOverlay::WorktreeCreate(
                     ClientWorktreeCreateOverlay {
