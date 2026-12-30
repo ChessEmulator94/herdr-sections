@@ -1,3 +1,4 @@
+// Modified from Herdr 0.9.5 by the herdr-sections fork.
 use super::*;
 
 /// A client-only preview. Snapshot identity prevents Enter from using a reused workspace ID.

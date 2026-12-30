@@ -1,3 +1,4 @@
+// Modified from Herdr 0.9.5 by the herdr-sections fork.
 use super::*;
 
 pub(super) const MIN_TAB_WIDTH: u16 = 8;

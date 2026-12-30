@@ -29,6 +29,8 @@ tested in this version.
 This project is not affiliated with or supported by the Herdr project. Please
 [report problems here](https://github.com/ChessEmulator94/herdr-sections/issues),
 not upstream. Like Herdr, it is licensed under the [Apache License 2.0](LICENSE).
+Changed source files say so in their first line; `README.md`, `.github/dependabot.yml`
+(removed) and `docs/next/website/src/data/config-reference.json` were changed as well.
 
 ---
 

@@ -1,3 +1,4 @@
+// Modified from Herdr 0.9.5 by the herdr-sections fork.
 use std::borrow::Cow;
 
 use crossterm::event::{KeyCode, KeyModifiers};

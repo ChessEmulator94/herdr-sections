@@ -1,3 +1,4 @@
+// Modified from Herdr 0.9.5 by the herdr-sections fork.
 use std::io;
 
 pub(crate) const HERDR_ENV_VAR: &str = "HERDR_ENV";

@@ -1,3 +1,4 @@
+// Modified from Herdr 0.9.5 by the herdr-sections fork.
 use super::*;
 
 fn checkout_path_preview(root: &str, repo: &str, branch: &str) -> String {

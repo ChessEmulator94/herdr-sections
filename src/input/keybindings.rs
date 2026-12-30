@@ -1,3 +1,4 @@
+// Modified from Herdr 0.9.5 by the herdr-sections fork.
 use crossterm::event::KeyCode;
 
 use crate::config::{CustomCommandKeybind, Keybinds};

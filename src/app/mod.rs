@@ -1,3 +1,4 @@
+// Modified from Herdr 0.9.5 by the herdr-sections fork.
 //! Application orchestration.
 //!
 //! - `state.rs` — AppState, Mode, and pure data structs
