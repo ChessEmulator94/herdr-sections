@@ -4,15 +4,7 @@ An unofficial fork of [Herdr](https://github.com/herdrdev/herdr) 0.9.5 that adds
 named, collapsible **sections** to the sidebar, so you can group Spaces and the
 agents running in them. It installs as `herdrc` and runs next to stock Herdr.
 
-```
- spaces                +
- ▾ Work
-   ● web-app
-   ○ api
- ▸ Personal          3 ●
- ▾ Ungrouped
-   ○ scratch
-```
+![Creating a section named Personal, dragging two Spaces into it, then collapsing it. The collapsed heading shows two hidden Spaces and a red dot for a blocked agent.](assets/sections-demo.gif)
 
 - Drag Spaces between sections, or right-click a Space and choose **Move to section…**
 - Agents follow their Space, and linked Git worktrees follow their parent
